@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useState, useEffect, useCallback } from "react";
+import { invoke } from "@tauri-apps/api/core";
 
 interface Agent {
   id: number;
   name: string;
   group: string;
-  status: "running" | "completed" | "errored";
+  status: "running" | "completed" | "errored" | "stopped";
   health: "healthy" | "attention" | "errored";
   elapsed: string;
   elapsedSeconds: number;
@@ -18,106 +19,20 @@ interface Agent {
   lastEvent: string;
 }
 
-const AGENTS: Agent[] = [
-  {
-    id: 1,
-    name: "Daily Market Snapshot",
-    group: "Finance",
-    status: "running",
-    health: "healthy",
-    elapsed: "2h 15m",
-    elapsedSeconds: 8100,
-    cost: "$1.20",
-    tokens: "48.2k",
-    activity: "Analyzing NASDAQ tech sector earnings...",
-    progress: 62,
-    harness: "claude_code_agent_farm",
-    startedAt: "10:45 AM",
-    toolCalls: 34,
-    lastEvent: "Tool call: fetch_earnings_data(AAPL)",
-  },
-  {
-    id: 2,
-    name: "Stock Price Monitor",
-    group: "Finance",
-    status: "running",
-    health: "attention",
-    elapsed: "6h 42m",
-    elapsedSeconds: 24120,
-    cost: "$4.50",
-    tokens: "182.7k",
-    activity: "Monitoring 47 tickers — 3 alerts triggered",
-    progress: null,
-    harness: "claude_code_agent_farm",
-    startedAt: "6:18 AM",
-    toolCalls: 291,
-    lastEvent: "Drift detected: agent discussing crypto markets (out of scope)",
-  },
-  {
-    id: 3,
-    name: "Research: AI Patent Landscape",
-    group: "Research",
-    status: "running",
-    health: "healthy",
-    elapsed: "45m",
-    elapsedSeconds: 2700,
-    cost: "$0.80",
-    tokens: "31.4k",
-    activity: "Reviewing patent filing #2847 of 3200...",
-    progress: 89,
-    harness: "tmux/subprocess",
-    startedAt: "12:15 PM",
-    toolCalls: 127,
-    lastEvent: "Processing USPTO filing US2026/0284700",
-  },
-  {
-    id: 4,
-    name: "Weekly Report Generator",
-    group: "DevOps",
-    status: "completed",
-    health: "healthy",
-    elapsed: "0h 12m",
-    elapsedSeconds: 720,
-    cost: "$0.30",
-    tokens: "12.1k",
-    activity: "Report saved to ~/Documents/weekly-report.md",
-    progress: 100,
-    harness: "claude_code_agent_farm",
-    startedAt: "12:48 PM",
-    toolCalls: 8,
-    lastEvent: "Output written: weekly-report.md (4.2 KB)",
-  },
-  {
-    id: 5,
-    name: "Code Review Bot",
-    group: "DevOps",
-    status: "errored",
-    health: "errored",
-    elapsed: "1h 03m",
-    elapsedSeconds: 3780,
-    cost: "$2.10",
-    tokens: "86.3k",
-    activity: "Error: GitHub API rate limit exceeded",
-    progress: 41,
-    harness: "tmux/subprocess",
-    startedAt: "11:57 AM",
-    toolCalls: 53,
-    lastEvent: "HTTP 429 — Rate limit will reset at 1:57 PM",
-  },
-];
-
-type StatusKey = "running" | "attention" | "completed" | "errored";
+type StatusKey = "running" | "attention" | "completed" | "errored" | "stopped";
 
 const STATUS_CONFIG: Record<StatusKey, { dot: string; text: string; label: string; bg: string; border: string }> = {
-  running: { dot: "bg-emerald-400", text: "text-emerald-400", label: "Running", bg: "bg-emerald-400/10", border: "border-emerald-400/20" },
-  attention: { dot: "bg-amber-400", text: "text-amber-400", label: "Attention", bg: "bg-amber-400/10", border: "border-amber-400/20" },
-  completed: { dot: "bg-zinc-400", text: "text-zinc-400", label: "Completed", bg: "bg-zinc-400/10", border: "border-zinc-400/20" },
-  errored: { dot: "bg-red-400", text: "text-red-400", label: "Errored", bg: "bg-red-400/10", border: "border-red-400/20" },
+  running:   { dot: "bg-emerald-400", text: "text-emerald-400", label: "Running",   bg: "bg-emerald-400/10", border: "border-emerald-400/20" },
+  attention: { dot: "bg-amber-400",   text: "text-amber-400",   label: "Attention", bg: "bg-amber-400/10",   border: "border-amber-400/20"   },
+  completed: { dot: "bg-zinc-400",    text: "text-zinc-400",    label: "Completed", bg: "bg-zinc-400/10",    border: "border-zinc-400/20"    },
+  errored:   { dot: "bg-red-400",     text: "text-red-400",     label: "Errored",   bg: "bg-red-400/10",     border: "border-red-400/20"     },
+  stopped:   { dot: "bg-zinc-500",    text: "text-zinc-500",    label: "Stopped",   bg: "bg-zinc-500/10",    border: "border-zinc-500/20"    },
 };
 
 function getStatusKey(agent: Agent): StatusKey {
   if (agent.status === "running" && agent.health === "attention") return "attention";
-  return agent.status;
+  if (agent.status === "stopped") return "stopped";
+  return agent.status as StatusKey;
 }
 
 function StatusDot({ status, pulse }: { status: StatusKey; pulse: boolean }) {
@@ -133,9 +48,10 @@ function StatusDot({ status, pulse }: { status: StatusKey; pulse: boolean }) {
 function ProgressBar({ value, status }: { value: number | null; status: StatusKey }) {
   if (value === null || value === undefined) return null;
   const color =
-    status === "errored" ? "bg-red-400" :
+    status === "errored"   ? "bg-red-400"   :
     status === "attention" ? "bg-amber-400" :
-    status === "completed" ? "bg-zinc-400" :
+    status === "completed" ? "bg-zinc-400"  :
+    status === "stopped"   ? "bg-zinc-500"  :
     "bg-emerald-400";
   return (
     <div className="w-full h-1 bg-zinc-700/50 rounded-full overflow-hidden">
@@ -144,7 +60,17 @@ function ProgressBar({ value, status }: { value: number | null; status: StatusKe
   );
 }
 
-function AgentCard({ agent, onClick }: { agent: Agent; onClick: (a: Agent) => void }) {
+function AgentCard({
+  agent,
+  onClick,
+  onStop,
+  onRestart,
+}: {
+  agent: Agent;
+  onClick: (a: Agent) => void;
+  onStop: (id: number) => void;
+  onRestart: (id: number) => void;
+}) {
   const sk = getStatusKey(agent);
   const cfg = STATUS_CONFIG[sk];
 
@@ -185,17 +111,20 @@ function AgentCard({ agent, onClick }: { agent: Agent; onClick: (a: Agent) => vo
 
         <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
           {agent.status === "running" && (
-            <>
-              <span className="p-1 rounded hover:bg-zinc-700 text-zinc-400 hover:text-amber-400 transition-colors" title="Pause">
-                <svg className="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 24 24"><path d="M6 4h4v16H6V4zm8 0h4v16h-4V4z" /></svg>
-              </span>
-              <span className="p-1 rounded hover:bg-zinc-700 text-zinc-400 hover:text-red-400 transition-colors" title="Stop">
-                <svg className="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1" /></svg>
-              </span>
-            </>
+            <span
+              onClick={(e) => { e.stopPropagation(); onStop(agent.id); }}
+              className="p-1 rounded hover:bg-zinc-700 text-zinc-400 hover:text-red-400 transition-colors cursor-pointer"
+              title="Stop"
+            >
+              <svg className="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1" /></svg>
+            </span>
           )}
-          {agent.status === "errored" && (
-            <span className="p-1 rounded hover:bg-zinc-700 text-zinc-400 hover:text-emerald-400 transition-colors" title="Restart">
+          {(agent.status === "errored" || agent.status === "stopped") && (
+            <span
+              onClick={(e) => { e.stopPropagation(); onRestart(agent.id); }}
+              className="p-1 rounded hover:bg-zinc-700 text-zinc-400 hover:text-emerald-400 transition-colors cursor-pointer"
+              title="Restart"
+            >
               <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path d="M1 4v6h6M23 20v-6h-6" /><path d="M20.49 9A9 9 0 005.64 5.64L1 10m22 4l-4.64 4.36A9 9 0 013.51 15" /></svg>
             </span>
           )}
@@ -208,14 +137,24 @@ function AgentCard({ agent, onClick }: { agent: Agent; onClick: (a: Agent) => vo
   );
 }
 
-function DetailPanel({ agent, onClose }: { agent: Agent; onClose: () => void }) {
+function DetailPanel({
+  agent,
+  onClose,
+  onStop,
+  onRestart,
+}: {
+  agent: Agent;
+  onClose: () => void;
+  onStop: (id: number) => void;
+  onRestart: (id: number) => void;
+}) {
   const sk = getStatusKey(agent);
   const cfg = STATUS_CONFIG[sk];
 
   const events = [
-    { time: agent.startedAt, type: "system", text: `Session started — harness: ${agent.harness}` },
-    { time: "", type: "tool", text: `${agent.toolCalls} tool calls executed` },
-    { time: "Latest", type: agent.status === "errored" ? "error" : "activity", text: agent.lastEvent },
+    { time: agent.startedAt, type: "system",   text: `Session started — harness: ${agent.harness}` },
+    { time: "",              type: "tool",     text: `${agent.toolCalls} tool calls executed` },
+    { time: "Latest",        type: agent.status === "errored" ? "error" : "activity", text: agent.lastEvent },
   ];
 
   return (
@@ -241,10 +180,10 @@ function DetailPanel({ agent, onClose }: { agent: Agent; onClose: () => void }) 
 
         <div className="grid grid-cols-4 gap-px bg-zinc-700/30">
           {[
-            { label: "Elapsed", value: agent.elapsed },
-            { label: "Cost", value: agent.cost },
-            { label: "Tokens", value: agent.tokens },
-            { label: "Tool Calls", value: agent.toolCalls },
+            { label: "Elapsed",    value: agent.elapsed    },
+            { label: "Cost",       value: agent.cost       },
+            { label: "Tokens",     value: agent.tokens     },
+            { label: "Tool Calls", value: agent.toolCalls  },
           ].map((m) => (
             <div key={m.label} className="bg-zinc-900 px-4 py-3 text-center">
               <div className="text-xs text-zinc-500 mb-0.5">{m.label}</div>
@@ -275,9 +214,9 @@ function DetailPanel({ agent, onClose }: { agent: Agent; onClose: () => void }) 
                 <span className="text-xs text-zinc-600 w-14 shrink-0 pt-0.5 text-right">{ev.time}</span>
                 <div className="flex-1">
                   <span className={`inline-block text-xs font-medium px-1.5 py-0.5 rounded mr-2 ${
-                    ev.type === "error" ? "bg-red-400/10 text-red-400" :
-                    ev.type === "tool" ? "bg-indigo-400/10 text-indigo-400" :
-                    ev.type === "system" ? "bg-zinc-700 text-zinc-400" :
+                    ev.type === "error"  ? "bg-red-400/10 text-red-400"       :
+                    ev.type === "tool"   ? "bg-indigo-400/10 text-indigo-400" :
+                    ev.type === "system" ? "bg-zinc-700 text-zinc-400"        :
                     "bg-emerald-400/10 text-emerald-400"
                   }`}>{ev.type}</span>
                   <span className="text-zinc-300">{ev.text}</span>
@@ -290,13 +229,18 @@ function DetailPanel({ agent, onClose }: { agent: Agent; onClose: () => void }) 
         <div className="px-6 py-4 border-t border-zinc-700/30 flex items-center gap-2">
           {agent.status === "running" && (
             <>
-              <button className="px-3 py-1.5 text-xs font-medium rounded-lg bg-amber-400/10 text-amber-400 border border-amber-400/20 hover:bg-amber-400/20 transition-colors">Pause</button>
-              <button className="px-3 py-1.5 text-xs font-medium rounded-lg bg-red-400/10 text-red-400 border border-red-400/20 hover:bg-red-400/20 transition-colors">Stop</button>
+              <button
+                onClick={() => { onStop(agent.id); onClose(); }}
+                className="px-3 py-1.5 text-xs font-medium rounded-lg bg-red-400/10 text-red-400 border border-red-400/20 hover:bg-red-400/20 transition-colors"
+              >Stop</button>
               <button className="px-3 py-1.5 text-xs font-medium rounded-lg bg-indigo-400/10 text-indigo-400 border border-indigo-400/20 hover:bg-indigo-400/20 transition-colors">Send Correction</button>
             </>
           )}
-          {agent.status === "errored" && (
-            <button className="px-3 py-1.5 text-xs font-medium rounded-lg bg-emerald-400/10 text-emerald-400 border border-emerald-400/20 hover:bg-emerald-400/20 transition-colors">Restart</button>
+          {(agent.status === "errored" || agent.status === "stopped") && (
+            <button
+              onClick={() => { onRestart(agent.id); onClose(); }}
+              className="px-3 py-1.5 text-xs font-medium rounded-lg bg-emerald-400/10 text-emerald-400 border border-emerald-400/20 hover:bg-emerald-400/20 transition-colors"
+            >Restart</button>
           )}
           {agent.status === "completed" && (
             <button className="px-3 py-1.5 text-xs font-medium rounded-lg bg-zinc-700 text-zinc-300 border border-zinc-600 hover:bg-zinc-600 transition-colors">Archive</button>
@@ -309,25 +253,75 @@ function DetailPanel({ agent, onClose }: { agent: Agent; onClose: () => void }) 
 }
 
 export default function CorralDashboard() {
+  const [agents, setAgents] = useState<Agent[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [selectedAgent, setSelectedAgent] = useState<Agent | null>(null);
   const [filter, setFilter] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
 
-  const running = AGENTS.filter((a) => a.status === "running").length;
-  const completed = AGENTS.filter((a) => a.status === "completed").length;
-  const errored = AGENTS.filter((a) => a.status === "errored").length;
-  const needsAttention = AGENTS.filter((a) => a.health === "attention").length;
-  const totalCost = AGENTS.reduce((sum, a) => sum + parseFloat(a.cost.replace("$", "")), 0).toFixed(2);
+  const fetchAgents = useCallback(async () => {
+    try {
+      const data = await invoke<Agent[]>("list_agents");
+      setAgents(data);
+      setError(null);
+      setSelectedAgent((prev) => (prev ? (data.find((a) => a.id === prev.id) ?? null) : null));
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
-  const filteredAgents = AGENTS.filter((a) => {
+  useEffect(() => {
+    fetchAgents();
+    const id = setInterval(fetchAgents, 2000);
+    return () => clearInterval(id);
+  }, [fetchAgents]);
+
+  const handleStop = useCallback(async (id: number) => {
+    try {
+      await invoke("stop_agent", { id });
+      await fetchAgents();
+    } catch (err) {
+      setError(String(err));
+    }
+  }, [fetchAgents]);
+
+  const handleRestart = useCallback(async (id: number) => {
+    try {
+      await invoke("restart_agent", { id });
+      await fetchAgents();
+    } catch (err) {
+      setError(String(err));
+    }
+  }, [fetchAgents]);
+
+  const running        = agents.filter((a) => a.status === "running").length;
+  const completed      = agents.filter((a) => a.status === "completed").length;
+  const errored        = agents.filter((a) => a.status === "errored").length;
+  const needsAttention = agents.filter((a) => a.health === "attention").length;
+  const totalCost      = agents
+    .reduce((sum, a) => sum + parseFloat(a.cost.replace("$", "")), 0)
+    .toFixed(2);
+  const totalTokens = agents
+    .reduce((sum, a) => sum + parseFloat(a.tokens.replace("k", "")), 0)
+    .toFixed(1);
+
+  const filteredAgents = agents.filter((a) => {
     if (filter !== "all" && getStatusKey(a) !== filter) return false;
-    if (searchQuery && !a.name.toLowerCase().includes(searchQuery.toLowerCase()) && !a.activity.toLowerCase().includes(searchQuery.toLowerCase())) return false;
+    if (
+      searchQuery &&
+      !a.name.toLowerCase().includes(searchQuery.toLowerCase()) &&
+      !a.activity.toLowerCase().includes(searchQuery.toLowerCase())
+    ) return false;
     return true;
   });
 
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col">
+      {/* Header */}
       <header className="bg-zinc-900/80 backdrop-blur border-b border-zinc-800 px-5 py-3 flex items-center justify-between shrink-0">
         <div className="flex items-center gap-4">
           <div className="flex items-center gap-2">
@@ -378,14 +372,15 @@ export default function CorralDashboard() {
         </div>
       </header>
 
+      {/* Filter bar */}
       <div className="bg-zinc-900/50 border-b border-zinc-800/50 px-5 py-2.5 flex items-center justify-between shrink-0">
         <div className="flex items-center gap-4">
           {[
-            { key: "all", label: "All", count: AGENTS.length, color: "text-zinc-300" },
-            { key: "running", label: "Running", count: running, color: "text-emerald-400" },
-            { key: "attention", label: "Attention", count: needsAttention, color: "text-amber-400" },
-            { key: "completed", label: "Completed", count: completed, color: "text-zinc-400" },
-            { key: "errored", label: "Errored", count: errored, color: "text-red-400" },
+            { key: "all",       label: "All",       count: agents.length, color: "text-zinc-300"   },
+            { key: "running",   label: "Running",   count: running,       color: "text-emerald-400" },
+            { key: "attention", label: "Attention", count: needsAttention, color: "text-amber-400"  },
+            { key: "completed", label: "Completed", count: completed,     color: "text-zinc-400"   },
+            { key: "errored",   label: "Errored",   count: errored,       color: "text-red-400"    },
           ].map((f) => (
             <button
               key={f.key}
@@ -394,7 +389,9 @@ export default function CorralDashboard() {
                 filter === f.key ? "bg-zinc-800 " + f.color : "text-zinc-500 hover:text-zinc-300 hover:bg-zinc-800/50"
               }`}
             >
-              {f.key !== "all" && <span className={`w-1.5 h-1.5 rounded-full ${STATUS_CONFIG[f.key as StatusKey]?.dot || "bg-zinc-400"}`} />}
+              {f.key !== "all" && (
+                <span className={`w-1.5 h-1.5 rounded-full ${STATUS_CONFIG[f.key as StatusKey]?.dot || "bg-zinc-400"}`} />
+              )}
               {f.label}
               <span className={`ml-0.5 ${filter === f.key ? f.color : "text-zinc-600"}`}>{f.count}</span>
             </button>
@@ -402,12 +399,25 @@ export default function CorralDashboard() {
         </div>
         <div className="flex items-center gap-4 text-xs text-zinc-500">
           <span>Today's spend: <span className="text-zinc-300 font-semibold">${totalCost}</span></span>
-          <span>Tokens: <span className="text-zinc-300 font-semibold">360.7k</span></span>
+          <span>Tokens: <span className="text-zinc-300 font-semibold">{totalTokens}k</span></span>
         </div>
       </div>
 
+      {/* Main content */}
       <main className="flex-1 overflow-auto p-5">
-        {filteredAgents.length === 0 ? (
+        {error && (
+          <div className="mb-4 px-4 py-3 rounded-lg bg-red-400/10 border border-red-400/20 text-red-400 text-sm">
+            {error}
+          </div>
+        )}
+
+        {loading ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {[1, 2, 3].map((i) => (
+              <div key={i} className="rounded-xl border border-zinc-700/30 bg-zinc-800/30 p-4 h-36 animate-pulse" />
+            ))}
+          </div>
+        ) : filteredAgents.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-20 text-zinc-600">
             <svg className="w-12 h-12 mb-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1}><circle cx="11" cy="11" r="8" /><path d="M21 21l-4.35-4.35" /></svg>
             <p className="text-sm">No agents match your filters</p>
@@ -415,7 +425,13 @@ export default function CorralDashboard() {
         ) : viewMode === "grid" ? (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {filteredAgents.map((agent) => (
-              <AgentCard key={agent.id} agent={agent} onClick={setSelectedAgent} />
+              <AgentCard
+                key={agent.id}
+                agent={agent}
+                onClick={setSelectedAgent}
+                onStop={handleStop}
+                onRestart={handleRestart}
+              />
             ))}
           </div>
         ) : (
@@ -443,13 +459,14 @@ export default function CorralDashboard() {
         )}
       </main>
 
+      {/* Footer */}
       <footer className="bg-zinc-900/80 border-t border-zinc-800 px-5 py-2 flex items-center justify-between shrink-0">
         <div className="flex items-center gap-4">
           {[
-            { key: "N", action: "New Job" },
-            { key: "E", action: "Exposé" },
-            { key: "/", action: "Search" },
-            { key: "F", action: "Filter" },
+            { key: "N",   action: "New Job"     },
+            { key: "E",   action: "Exposé"      },
+            { key: "/",   action: "Search"      },
+            { key: "F",   action: "Filter"      },
             { key: "1-5", action: "Select Agent" },
           ].map((kb) => (
             <span key={kb.key} className="flex items-center gap-1.5 text-xs">
@@ -461,11 +478,18 @@ export default function CorralDashboard() {
         <div className="flex items-center gap-2 text-xs text-zinc-600">
           <span>Corral v0.1</span>
           <span className="w-1 h-1 rounded-full bg-zinc-700" />
-          <span>5 agents loaded</span>
+          <span>{agents.length} agents loaded</span>
         </div>
       </footer>
 
-      {selectedAgent && <DetailPanel agent={selectedAgent} onClose={() => setSelectedAgent(null)} />}
+      {selectedAgent && (
+        <DetailPanel
+          agent={selectedAgent}
+          onClose={() => setSelectedAgent(null)}
+          onStop={handleStop}
+          onRestart={handleRestart}
+        />
+      )}
     </div>
   );
 }
