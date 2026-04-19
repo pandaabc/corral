@@ -50,6 +50,17 @@ impl Harness for SubprocessHarness {
 }
 ```
 
+## External Harness (M2 — Corral Protocol)
+
+Agents that are not launched by Corral itself connect via the **Corral Protocol** (WebSocket or HTTP). These appear in the dashboard with the harness label the client supplied in the `register` message (e.g. `"python"`, `"claude-code"`, `"ci"`).
+
+External agents are registered via `SessionManager::register_external()` and have:
+- `command = ""` (no local process)
+- `harness = <whatever the client sent>`
+- Heartbeat monitoring: marked `"attention"` if silent for 30 s
+
+See [`docs/specs/corral-protocol.md`](./corral-protocol.md) for the full wire protocol.
+
 ## Future Harness Ideas
 | Name | Description |
 |------|-------------|
@@ -57,6 +68,7 @@ impl Harness for SubprocessHarness {
 | `DockerHarness` | `docker run` with volume mounts; stop via `docker stop` |
 | `SshHarness` | Runs command on a remote host over SSH |
 | `ClaudeCodeFarmHarness` | Wraps the `claude` CLI with agent-farm flags |
+| `ExternalHarness` | Already live as the Corral Protocol (M2) |
 
 ## Error Handling
 - `start` returns `Err(String)` if the executable cannot be found or spawned
@@ -66,3 +78,4 @@ impl Harness for SubprocessHarness {
 - `tokio::process` for `SubprocessHarness`
 - `async_trait` crate for object-safe async trait
 - `tokio::sync::oneshot` for kill channel
+- `tokio-tungstenite` + `axum` for the External (Protocol) harness

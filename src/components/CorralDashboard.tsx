@@ -10,11 +10,15 @@ interface Agent {
   group: string;
   command: string;
   args: string[];
-  status: "running" | "completed" | "errored" | "stopped";
+  status: "running" | "completed" | "errored" | "stopped" | "attention";
+  harness: string;
   startedAt: string | null;
   endedAt: string | null;
   exitCode: number | null;
   lastEvent: string | null;
+  tokens: number | null;
+  cost: number | null;
+  progress: number | null;
 }
 
 interface AgentEvent {
@@ -25,11 +29,17 @@ interface AgentEvent {
   text: string;
 }
 
+interface ProtocolInfo {
+  wsPort: number;
+  httpPort: number;
+  token: string;
+}
+
 type AgentEventPayload =
   | { kind: "line"; sessionId: string; event: AgentEvent }
   | { kind: "status"; sessionId: string; session: Agent };
 
-type StatusKey = "running" | "completed" | "errored" | "stopped";
+type StatusKey = "running" | "completed" | "errored" | "stopped" | "attention";
 
 // ── Status config ─────────────────────────────────────────────────────────────
 
@@ -38,12 +48,13 @@ const STATUS_CONFIG: Record<StatusKey, { dot: string; text: string; label: strin
   completed: { dot: "bg-zinc-400",    text: "text-zinc-400",    label: "Completed", bg: "bg-zinc-400/10",    border: "border-zinc-400/20"    },
   errored:   { dot: "bg-red-400",     text: "text-red-400",     label: "Errored",   bg: "bg-red-400/10",     border: "border-red-400/20"     },
   stopped:   { dot: "bg-zinc-500",    text: "text-zinc-500",    label: "Stopped",   bg: "bg-zinc-500/10",    border: "border-zinc-500/20"    },
+  attention: { dot: "bg-amber-400",   text: "text-amber-400",   label: "Attention", bg: "bg-amber-400/10",   border: "border-amber-400/20"   },
 };
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 function getStatusKey(agent: Agent): StatusKey {
-  return agent.status as StatusKey;
+  return (STATUS_CONFIG[agent.status as StatusKey] ? agent.status : "errored") as StatusKey;
 }
 
 function formatElapsed(agent: Agent): string {
@@ -61,6 +72,15 @@ function formatElapsed(agent: Agent): string {
 
 function formatTime(iso: string): string {
   return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
+function HarnessBadge({ harness }: { harness: string }) {
+  if (harness === "subprocess") return null;
+  return (
+    <span className="text-xs px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-400 border border-indigo-500/30 font-mono shrink-0">
+      {harness}
+    </span>
+  );
 }
 
 // ── Sub-components ────────────────────────────────────────────────────────────
@@ -99,8 +119,9 @@ function AgentCard({
     >
       <div className="flex items-start justify-between mb-2">
         <div className="flex items-center gap-2 min-w-0">
-          <StatusDot status={sk} pulse={sk === "running"} />
+          <StatusDot status={sk} pulse={sk === "running" || sk === "attention"} />
           <h3 className="text-sm font-semibold text-zinc-100 truncate">{agent.name}</h3>
+          <HarnessBadge harness={agent.harness} />
         </div>
         <span className={`text-xs font-medium px-2 py-0.5 rounded-full ${cfg.bg} ${cfg.text} border ${cfg.border} shrink-0 ml-2`}>
           {cfg.label}
@@ -109,16 +130,30 @@ function AgentCard({
 
       <p className="text-xs text-zinc-400 mb-3 line-clamp-1 font-mono">{activity}</p>
 
+      {agent.progress != null && (
+        <div className="mb-2">
+          <div className="w-full bg-zinc-700/50 rounded-full h-1">
+            <div
+              className="bg-indigo-500 h-1 rounded-full transition-all duration-500"
+              style={{ width: `${Math.min(100, Math.max(0, agent.progress))}%` }}
+            />
+          </div>
+        </div>
+      )}
+
       <div className="flex items-center justify-between mt-1">
         <div className="flex items-center gap-3 text-xs text-zinc-500">
           <span className="flex items-center gap-1">
             <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><circle cx="12" cy="12" r="10" /><path d="M12 6v6l4 2" /></svg>
             {elapsed}
           </span>
-          <span className="flex items-center gap-1 truncate max-w-[140px]" title={agent.command}>
+          <span className="flex items-center gap-1 truncate max-w-[140px]" title={agent.group}>
             <svg className="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path d="M9 3H5a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2V9" /><polyline points="9 3 9 9 3 9" /></svg>
             <span className="truncate">{agent.group}</span>
           </span>
+          {agent.tokens != null && (
+            <span className="text-zinc-600">{agent.tokens.toLocaleString()}tok</span>
+          )}
         </div>
 
         <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
@@ -186,6 +221,14 @@ function DetailPanel({
     return () => { unlisten.then((f) => f()); };
   }, [agent.id]);
 
+  const metricCells = [
+    { label: "Elapsed",   value: elapsed },
+    { label: "Harness",  value: agent.harness },
+    { label: "Exit Code", value: agent.exitCode != null ? String(agent.exitCode) : "—" },
+    ...(agent.tokens != null ? [{ label: "Tokens", value: agent.tokens.toLocaleString() }] : []),
+    ...(agent.cost != null ? [{ label: "Cost", value: `$${agent.cost.toFixed(4)}` }] : []),
+  ];
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm" onClick={onClose}>
       <div
@@ -196,9 +239,12 @@ function DetailPanel({
         <div className={`px-6 py-4 border-b border-zinc-700/50 ${cfg.bg} shrink-0`}>
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3 min-w-0">
-              <StatusDot status={sk} pulse={sk === "running"} />
+              <StatusDot status={sk} pulse={sk === "running" || sk === "attention"} />
               <div className="min-w-0">
-                <h2 className="text-base font-semibold text-zinc-100 truncate">{agent.name}</h2>
+                <div className="flex items-center gap-2">
+                  <h2 className="text-base font-semibold text-zinc-100 truncate">{agent.name}</h2>
+                  <HarnessBadge harness={agent.harness} />
+                </div>
                 <span className="text-xs text-zinc-400">{agent.group}</span>
               </div>
             </div>
@@ -209,18 +255,29 @@ function DetailPanel({
         </div>
 
         {/* Metrics */}
-        <div className="grid grid-cols-3 gap-px bg-zinc-700/30 shrink-0">
-          {[
-            { label: "Elapsed",   value: elapsed },
-            { label: "Command",   value: agent.command },
-            { label: "Exit Code", value: agent.exitCode != null ? String(agent.exitCode) : "—" },
-          ].map((m) => (
+        <div className={`grid gap-px bg-zinc-700/30 shrink-0`} style={{ gridTemplateColumns: `repeat(${metricCells.length}, 1fr)` }}>
+          {metricCells.map((m) => (
             <div key={m.label} className="bg-zinc-900 px-4 py-3 text-center overflow-hidden">
               <div className="text-xs text-zinc-500 mb-0.5">{m.label}</div>
               <div className="text-sm font-semibold text-zinc-200 truncate" title={m.value}>{m.value}</div>
             </div>
           ))}
         </div>
+
+        {/* Progress bar */}
+        {agent.progress != null && (
+          <div className="px-6 py-2 border-b border-zinc-700/30 shrink-0">
+            <div className="flex items-center gap-2">
+              <div className="flex-1 bg-zinc-700/50 rounded-full h-1.5">
+                <div
+                  className="bg-indigo-500 h-1.5 rounded-full transition-all duration-500"
+                  style={{ width: `${Math.min(100, Math.max(0, agent.progress))}%` }}
+                />
+              </div>
+              <span className="text-xs text-zinc-500 w-10 text-right">{Math.round(agent.progress)}%</span>
+            </div>
+          </div>
+        )}
 
         {/* Last event */}
         {agent.lastEvent && (
@@ -271,8 +328,8 @@ function DetailPanel({
               className="px-3 py-1.5 text-xs font-medium rounded-lg bg-zinc-700 text-zinc-300 border border-zinc-600 hover:bg-zinc-600 transition-colors"
             >Delete</button>
           )}
-          <span className="text-xs text-zinc-600 ml-2 font-mono truncate flex-1" title={[agent.command, ...agent.args].join(" ")}>
-            {[agent.command, ...agent.args].join(" ")}
+          <span className="text-xs text-zinc-600 ml-2 font-mono truncate flex-1" title={[agent.command, ...agent.args].join(" ") || "(external)"}>
+            {[agent.command, ...agent.args].join(" ") || "(external agent)"}
           </span>
         </div>
       </div>
@@ -375,11 +432,76 @@ function NewJobModal({ onClose, onSubmit }: { onClose: () => void; onSubmit: (na
   );
 }
 
+function ProtocolInfoModal({ info, onClose }: { info: ProtocolInfo; onClose: () => void }) {
+  const [copied, setCopied] = useState<string | null>(null);
+
+  const copy = (text: string, key: string) => {
+    navigator.clipboard.writeText(text);
+    setCopied(key);
+    setTimeout(() => setCopied(null), 1500);
+  };
+
+  const wsUrl = `ws://localhost:${info.wsPort}/ws`;
+  const httpUrl = `http://localhost:${info.httpPort}/event`;
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm" onClick={onClose}>
+      <div
+        className="bg-zinc-900 border border-zinc-700/50 rounded-2xl w-full max-w-md mx-4 shadow-2xl shadow-black/50 overflow-hidden"
+        onClick={(e: React.MouseEvent) => e.stopPropagation()}
+      >
+        <div className="px-6 py-4 border-b border-zinc-700/50 flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <div className="w-2 h-2 rounded-full bg-indigo-400 animate-pulse" />
+            <h2 className="text-base font-semibold text-zinc-100">Protocol</h2>
+          </div>
+          <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-zinc-700/50 text-zinc-400 hover:text-zinc-200 transition-colors">
+            <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path d="M6 18L18 6M6 6l12 12" /></svg>
+          </button>
+        </div>
+
+        <div className="px-6 py-5 space-y-4">
+          <p className="text-xs text-zinc-500">External agents connect here and stream events into the dashboard.</p>
+
+          {[
+            { label: "WebSocket", value: wsUrl, key: "ws" },
+            { label: "HTTP (one-shot)", value: httpUrl, key: "http" },
+            { label: "Bearer Token", value: info.token, key: "token" },
+          ].map(({ label, value, key }) => (
+            <div key={key}>
+              <div className="text-xs text-zinc-500 mb-1 font-medium">{label}</div>
+              <div className="flex items-center gap-2">
+                <code className="flex-1 text-xs bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-indigo-300 font-mono truncate">{value}</code>
+                <button
+                  onClick={() => copy(value, key)}
+                  className="shrink-0 px-2 py-2 rounded-lg bg-zinc-800 border border-zinc-700 text-zinc-400 hover:text-zinc-200 hover:border-zinc-600 transition-colors text-xs"
+                  title="Copy"
+                >
+                  {copied === key ? "✓" : (
+                    <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1" /></svg>
+                  )}
+                </button>
+              </div>
+            </div>
+          ))}
+
+          <div className="pt-2 border-t border-zinc-700/30">
+            <div className="text-xs text-zinc-500 mb-2 font-medium">Quick start (Python)</div>
+            <pre className="text-xs bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-3 text-zinc-300 font-mono overflow-x-auto whitespace-pre">{`from corral_sdk import CorralAgent
+agent = CorralAgent("My Script", token="${info.token.slice(0, 8)}…")
+agent.log("Hello from Python!")
+agent.complete()`}</pre>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // ── Main dashboard ────────────────────────────────────────────────────────────
 
 const isTauri = typeof window !== "undefined" && "__TAURI__" in window;
 
-// Wrapper: guards against non-Tauri environments without violating Rules of Hooks
 export default function CorralDashboard() {
   if (!isTauri) {
     return (
@@ -408,6 +530,8 @@ function DashboardApp() {
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
   const [showNewJob, setShowNewJob] = useState(false);
+  const [showProtocol, setShowProtocol] = useState(false);
+  const [protocolInfo, setProtocolInfo] = useState<ProtocolInfo | null>(null);
   const [tick, setTick] = useState(0);
 
   // ── Data fetching ──────────────────────────────────────────────────────────
@@ -426,6 +550,7 @@ function DashboardApp() {
 
   useEffect(() => {
     fetchAgents();
+    invoke<ProtocolInfo>("get_protocol_info").then(setProtocolInfo).catch(() => null);
   }, [fetchAgents]);
 
   // ── Live event subscription ────────────────────────────────────────────────
@@ -438,10 +563,14 @@ function DashboardApp() {
           )
         );
       } else if (payload.kind === "status") {
-        setAgents((prev) =>
-          prev.map((a) => (a.id === payload.sessionId ? payload.session : a))
-        );
-        // Also keep selectedAgent in sync
+        setAgents((prev) => {
+          const exists = prev.some((a) => a.id === payload.sessionId);
+          if (exists) {
+            return prev.map((a) => (a.id === payload.sessionId ? payload.session : a));
+          }
+          // New external agent registered via protocol
+          return [...prev, payload.session];
+        });
         setSelectedAgent((prev) =>
           prev?.id === payload.sessionId ? payload.session : prev
         );
@@ -489,6 +618,7 @@ function DashboardApp() {
   const completed = agents.filter((a) => a.status === "completed").length;
   const errored   = agents.filter((a) => a.status === "errored").length;
   const stopped   = agents.filter((a) => a.status === "stopped").length;
+  const attention = agents.filter((a) => a.status === "attention").length;
 
   const filteredAgents = agents.filter((a) => {
     if (filter !== "all" && a.status !== filter) return false;
@@ -564,14 +694,17 @@ function DashboardApp() {
             { key: "running",   label: "Running",   count: running       },
             { key: "completed", label: "Completed", count: completed     },
             { key: "errored",   label: "Errored",   count: errored       },
+            { key: "attention", label: "Attention", count: attention     },
             { key: "stopped",   label: "Stopped",   count: stopped       },
           ].map((f) => {
             const colorMap: Record<string, string> = {
               all: "text-zinc-300", running: "text-emerald-400",
-              completed: "text-zinc-400", errored: "text-red-400", stopped: "text-zinc-500",
+              completed: "text-zinc-400", errored: "text-red-400",
+              attention: "text-amber-400", stopped: "text-zinc-500",
             };
             const color = colorMap[f.key] ?? "text-zinc-400";
             const dotCfg = STATUS_CONFIG[f.key as StatusKey];
+            if (f.key !== "all" && f.count === 0 && filter !== f.key) return null;
             return (
               <button
                 key={f.key}
@@ -648,9 +781,10 @@ function DashboardApp() {
                   onClick={() => setSelectedAgent(agent)}
                   className={`w-full text-left rounded-lg border ${cfg.border} ${cfg.bg} backdrop-blur-sm px-4 py-3 hover:bg-zinc-800/80 transition-all focus:outline-none focus:ring-2 focus:ring-indigo-500/50 flex items-center gap-4`}
                 >
-                  <StatusDot status={sk} pulse={sk === "running"} />
+                  <StatusDot status={sk} pulse={sk === "running" || sk === "attention"} />
                   <span className="text-sm font-medium text-zinc-100 w-44 truncate">{agent.name}</span>
                   <span className={`text-xs px-2 py-0.5 rounded-full ${cfg.bg} ${cfg.text} border ${cfg.border} w-20 text-center shrink-0`}>{cfg.label}</span>
+                  <HarnessBadge harness={agent.harness} />
                   <span className="text-xs text-zinc-500 w-16 text-right shrink-0">{formatElapsed(agent)}</span>
                   <span className="text-xs text-zinc-400 flex-1 truncate font-mono">{agent.lastEvent ?? agent.command}</span>
                   <span className="text-xs text-zinc-600 truncate w-24 text-right shrink-0">{agent.group}</span>
@@ -673,15 +807,30 @@ function DashboardApp() {
               <span className="text-zinc-600">{kb.action}</span>
             </span>
           ))}
+          {protocolInfo && (
+            <button
+              onClick={() => setShowProtocol(true)}
+              className="flex items-center gap-1.5 text-xs text-zinc-500 hover:text-indigo-400 transition-colors"
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 animate-pulse" />
+              Protocol :{protocolInfo.wsPort}
+            </button>
+          )}
         </div>
         <div className="flex items-center gap-2 text-xs text-zinc-600">
-          <span>Corral v1.0</span>
+          <span>Corral v2.0</span>
           <span className="w-1 h-1 rounded-full bg-zinc-700" />
           <span>{agents.length} agents</span>
           {tick > 0 && running > 0 && (
             <>
               <span className="w-1 h-1 rounded-full bg-zinc-700" />
               <span className="flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />{running} live</span>
+            </>
+          )}
+          {attention > 0 && (
+            <>
+              <span className="w-1 h-1 rounded-full bg-zinc-700" />
+              <span className="flex items-center gap-1 text-amber-400"><span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />{attention} attention</span>
             </>
           )}
         </div>
@@ -701,6 +850,12 @@ function DashboardApp() {
         <NewJobModal
           onClose={() => setShowNewJob(false)}
           onSubmit={handleNewJob}
+        />
+      )}
+      {showProtocol && protocolInfo && (
+        <ProtocolInfoModal
+          info={protocolInfo}
+          onClose={() => setShowProtocol(false)}
         />
       )}
     </div>

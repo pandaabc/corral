@@ -22,10 +22,14 @@ pub struct AgentSession {
     pub command: String,
     pub args: Vec<String>,
     pub status: String,
+    pub harness: String,
     pub started_at: Option<String>,
     pub ended_at: Option<String>,
     pub exit_code: Option<i32>,
     pub last_event: Option<String>,
+    pub tokens: Option<i64>,
+    pub cost: Option<f64>,
+    pub progress: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -59,6 +63,7 @@ type StopMap = Arc<Mutex<HashMap<String, oneshot::Sender<()>>>>;
 
 // ── SessionManager ────────────────────────────────────────────────────────────
 
+#[derive(Clone)]
 pub struct SessionManager {
     sessions: Sessions,
     db: Db,
@@ -75,7 +80,8 @@ impl SessionManager {
             let conn = db.lock().unwrap();
             if let Ok(mut stmt) = conn.prepare(
                 "SELECT id, name, group_name, command, args, status, \
-                 started_at, ended_at, exit_code, last_event FROM sessions",
+                 started_at, ended_at, exit_code, last_event, \
+                 harness, tokens, cost, progress FROM sessions",
             ) {
                 let mut map = sessions.lock().unwrap();
                 if let Ok(rows) = stmt.query_map([], |row| {
@@ -92,6 +98,11 @@ impl SessionManager {
                         ended_at: row.get(7)?,
                         exit_code: exit_code.map(|c| c as i32),
                         last_event: row.get(9)?,
+                        harness: row.get::<_, Option<String>>(10)?
+                            .unwrap_or_else(|| "subprocess".into()),
+                        tokens: row.get(11)?,
+                        cost: row.get(12)?,
+                        progress: row.get(13)?,
                     })
                 }) {
                     for s in rows.flatten() {
@@ -106,6 +117,10 @@ impl SessionManager {
             db,
             stop_senders: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    pub fn get_session(&self, id: &str) -> Option<AgentSession> {
+        self.sessions.lock().unwrap().get(id).cloned()
     }
 
     pub fn list(&self) -> Vec<AgentSession> {
@@ -137,18 +152,22 @@ impl SessionManager {
             command: command.clone(),
             args: args.clone(),
             status: "running".into(),
+            harness: "subprocess".into(),
             started_at: Some(now.clone()),
             ended_at: None,
             exit_code: None,
             last_event: None,
+            tokens: None,
+            cost: None,
+            progress: None,
         };
 
         // Persist to DB
         {
             let conn = self.db.lock().map_err(|e| e.to_string())?;
             conn.execute(
-                "INSERT INTO sessions (id, name, group_name, command, args, status, started_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                "INSERT INTO sessions (id, name, group_name, command, args, status, started_at, harness) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'subprocess')",
                 params![
                     &session.id,
                     &session.name,
@@ -184,6 +203,169 @@ impl SessionManager {
         });
 
         Ok(session)
+    }
+
+    /// Register an externally-managed agent (connected via protocol).
+    pub fn register_external(
+        &self,
+        name: String,
+        group: String,
+        harness: String,
+        app_handle: &AppHandle,
+    ) -> Result<String, String> {
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+
+        let session = AgentSession {
+            id: id.clone(),
+            name,
+            group,
+            command: String::new(),
+            args: vec![],
+            status: "running".into(),
+            harness: harness.clone(),
+            started_at: Some(now.clone()),
+            ended_at: None,
+            exit_code: None,
+            last_event: None,
+            tokens: None,
+            cost: None,
+            progress: None,
+        };
+
+        {
+            let conn = self.db.lock().map_err(|e| e.to_string())?;
+            conn.execute(
+                "INSERT INTO sessions (id, name, group_name, command, args, status, started_at, harness) \
+                 VALUES (?1, ?2, ?3, '', '[]', 'running', ?4, ?5)",
+                params![&session.id, &session.name, &session.group, now, harness],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
+        {
+            let mut map = self.sessions.lock().map_err(|e| e.to_string())?;
+            map.insert(id.clone(), session.clone());
+        }
+
+        let _ = app_handle.emit(
+            "agent-event",
+            AgentEventPayload::Status {
+                session_id: id.clone(),
+                session,
+            },
+        );
+
+        Ok(id)
+    }
+
+    /// Append a log line for an existing session (used by protocol server).
+    pub fn append_log(
+        &self,
+        session_id: &str,
+        stream: &str,
+        text: &str,
+        app_handle: &AppHandle,
+    ) -> Result<(), String> {
+        {
+            let map = self.sessions.lock().map_err(|e| e.to_string())?;
+            if !map.contains_key(session_id) {
+                return Err(format!("session {session_id} not found"));
+            }
+        }
+        store_and_emit(session_id, stream, text, &self.sessions, &self.db, app_handle);
+        Ok(())
+    }
+
+    /// Update a session's status and emit a Status event.
+    pub fn set_status(
+        &self,
+        session_id: &str,
+        status: &str,
+        app_handle: &AppHandle,
+    ) -> Result<(), String> {
+        let now = Utc::now().to_rfc3339();
+        let updated = {
+            let mut map = self.sessions.lock().map_err(|e| e.to_string())?;
+            if let Some(s) = map.get_mut(session_id) {
+                s.status = status.to_string();
+                if status != "running" {
+                    s.ended_at = Some(now.clone());
+                }
+            }
+            map.get(session_id).cloned()
+        };
+        {
+            let conn = self.db.lock().map_err(|e| e.to_string())?;
+            conn.execute(
+                "UPDATE sessions SET status=?1, \
+                 ended_at=CASE WHEN ?1 != 'running' THEN ?2 ELSE ended_at END \
+                 WHERE id=?3",
+                params![status, now, session_id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        if let Some(session) = updated {
+            let _ = app_handle.emit(
+                "agent-event",
+                AgentEventPayload::Status {
+                    session_id: session_id.to_string(),
+                    session,
+                },
+            );
+        }
+        Ok(())
+    }
+
+    /// Update token/cost metrics for a session.
+    pub fn set_metrics(
+        &self,
+        session_id: &str,
+        tokens: Option<i64>,
+        cost: Option<f64>,
+    ) -> Result<(), String> {
+        {
+            let mut map = self.sessions.lock().map_err(|e| e.to_string())?;
+            if let Some(s) = map.get_mut(session_id) {
+                if let Some(t) = tokens {
+                    s.tokens = Some(t);
+                }
+                if let Some(c) = cost {
+                    s.cost = Some(c);
+                }
+            }
+        }
+        {
+            let conn = self.db.lock().map_err(|e| e.to_string())?;
+            conn.execute(
+                "UPDATE sessions SET \
+                 tokens=COALESCE(?1, tokens), \
+                 cost=COALESCE(?2, cost) \
+                 WHERE id=?3",
+                params![tokens, cost, session_id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// Update progress percentage (0–100) for a session.
+    pub fn set_progress(&self, session_id: &str, progress: f64) -> Result<(), String> {
+        {
+            let mut map = self.sessions.lock().map_err(|e| e.to_string())?;
+            if let Some(s) = map.get_mut(session_id) {
+                s.progress = Some(progress);
+            }
+        }
+        {
+            let conn = self.db.lock().map_err(|e| e.to_string())?;
+            conn.execute(
+                "UPDATE sessions SET progress=?1 WHERE id=?2",
+                params![progress, session_id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        Ok(())
     }
 
     pub fn stop(&self, id: &str) -> Result<(), String> {
