@@ -38,6 +38,7 @@ function DashboardApp() {
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
   const [showNewJob, setShowNewJob] = useState(false);
   const [tick, setTick] = useState(0);
+  const [protocolInfo, setProtocolInfo] = useState<{ port: number; token: string } | null>(null);
 
   const fetchAgents = useCallback(async () => {
     try {
@@ -53,6 +54,12 @@ function DashboardApp() {
   }, []);
 
   useEffect(() => { fetchAgents(); }, [fetchAgents]);
+
+  useEffect(() => {
+    invoke<{ port: number; token: string }>("get_protocol_info")
+      .then(setProtocolInfo)
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     const unlisten = listen<AgentEventPayload>("agent-event", ({ payload }) => {
@@ -284,6 +291,15 @@ function DashboardApp() {
             <>
               <span className="w-1 h-1 rounded-full bg-zinc-700" />
               <span className="flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />{running} live</span>
+            </>
+          )}
+          {protocolInfo && (
+            <>
+              <span className="w-1 h-1 rounded-full bg-zinc-700" />
+              <span className="flex items-center gap-1" title={`Token: ${protocolInfo.token}`}>
+                <span className="w-1.5 h-1.5 rounded-full bg-indigo-400" />
+                <span className="font-mono">ws://127.0.0.1:{protocolInfo.port}</span>
+              </span>
             </>
           )}
         </div>
