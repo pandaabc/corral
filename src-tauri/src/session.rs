@@ -242,6 +242,64 @@ impl SessionManager {
         Ok(events)
     }
 
+    pub fn register_external(
+        &self,
+        id: String,
+        name: String,
+        group: String,
+        app_handle: AppHandle,
+    ) -> Result<AgentSession, String> {
+        let now = Utc::now().to_rfc3339();
+        let session = AgentSession {
+            id: id.clone(),
+            name,
+            group,
+            command: "(external)".into(),
+            args: vec![],
+            status: "running".into(),
+            started_at: Some(now.clone()),
+            ended_at: None,
+            exit_code: None,
+            last_event: None,
+        };
+        {
+            let conn = self.db.lock().map_err(|e| e.to_string())?;
+            conn.execute(
+                "INSERT OR REPLACE INTO sessions (id, name, group_name, command, args, status, started_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    &session.id, &session.name, &session.group, &session.command,
+                    serde_json::to_string(&session.args).unwrap(),
+                    &session.status, &session.started_at,
+                ],
+            ).map_err(|e| e.to_string())?;
+        }
+        {
+            let mut map = self.sessions.lock().map_err(|e| e.to_string())?;
+            map.insert(id, session.clone());
+        }
+        let _ = app_handle.emit(
+            "agent-event",
+            AgentEventPayload::Status { session_id: session.id.clone(), session: session.clone() },
+        );
+        Ok(session)
+    }
+
+    pub fn append_event(&self, session_id: &str, stream: &str, text: &str, app_handle: &AppHandle) {
+        store_and_emit(session_id, stream, text, &self.sessions, &self.db, app_handle);
+    }
+
+    pub fn update_status(
+        &self,
+        id: &str,
+        status: &str,
+        exit_code: Option<i32>,
+        app_handle: AppHandle,
+    ) -> Result<(), String> {
+        finalize_session(id, status, exit_code, None, &self.sessions, &self.db, &self.stop_senders, &app_handle);
+        Ok(())
+    }
+
     pub fn delete(&self, id: &str) -> Result<(), String> {
         {
             let map = self.sessions.lock().map_err(|e| e.to_string())?;
