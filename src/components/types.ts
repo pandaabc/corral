@@ -52,3 +52,26 @@ export function formatElapsed(agent: Agent): string {
 export function formatTime(iso: string): string {
   return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
+
+export interface Schedule {
+  id: string;
+  name: string;
+  group: string;
+  command: string;
+  args: string[];
+  cronExpression: string;
+  enabled: boolean;
+  lastRun: string | null;
+  nextRun: string | null;
+  createdAt: string;
+}
+
+export interface Template {
+  id: string;
+  name: string;
+  group: string;
+  command: string;
+  args: string[];
+  description: string;
+  createdAt: string;
+}

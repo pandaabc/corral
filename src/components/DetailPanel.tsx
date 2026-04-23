@@ -119,6 +119,19 @@ export function DetailPanel({ agent, elapsed, onClose, onStop, onDelete }: Detai
               className="px-3 py-1.5 text-xs font-medium rounded-lg bg-zinc-700 text-zinc-300 border border-zinc-600 hover:bg-zinc-600 transition-colors"
             >Delete</button>
           )}
+          <button
+            onClick={async () => {
+              try {
+                await invoke("save_template", {
+                  name: agent.name,
+                  group: agent.group,
+                  commandLine: [agent.command, ...agent.args].join(" "),
+                  description: "",
+                });
+              } catch (_) { /* silently fail */ }
+            }}
+            className="px-3 py-1.5 text-xs font-medium rounded-lg bg-zinc-800 text-zinc-400 border border-zinc-700 hover:bg-zinc-700 hover:text-zinc-200 transition-colors"
+          >Save as Template</button>
           <span className="text-xs text-zinc-600 ml-2 font-mono truncate flex-1" title={[agent.command, ...agent.args].join(" ")}>
             {[agent.command, ...agent.args].join(" ")}
           </span>

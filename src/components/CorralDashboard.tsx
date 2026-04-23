@@ -6,6 +6,7 @@ import { StatusDot } from "./StatusDot";
 import { AgentCard } from "./AgentCard";
 import { DetailPanel } from "./DetailPanel";
 import { NewJobModal } from "./NewJobModal";
+import { SchedulePanel } from "./SchedulePanel";
 
 const isTauri = typeof window !== "undefined" && "__TAURI__" in window;
 
@@ -39,6 +40,7 @@ function DashboardApp() {
   const [showNewJob, setShowNewJob] = useState(false);
   const [tick, setTick] = useState(0);
   const [protocolInfo, setProtocolInfo] = useState<{ port: number; token: string } | null>(null);
+  const [activeTab, setActiveTab] = useState<"agents" | "schedules">("agents");
 
   const fetchAgents = useCallback(async () => {
     try {
@@ -170,7 +172,15 @@ function DashboardApp() {
 
       <div className="bg-zinc-900/50 border-b border-zinc-800/50 px-5 py-2.5 flex items-center justify-between shrink-0">
         <div className="flex items-center gap-1">
-          {[
+          <div className="flex items-center gap-0.5 mr-3 border-r border-zinc-700/50 pr-3">
+            {(["agents", "schedules"] as const).map((tab) => (
+              <button key={tab} onClick={() => setActiveTab(tab)}
+                className={`px-2.5 py-1 rounded-md text-xs font-medium transition-all capitalize ${activeTab === tab ? "bg-zinc-800 text-zinc-200" : "text-zinc-500 hover:text-zinc-300 hover:bg-zinc-800/50"}`}>
+                {tab}
+              </button>
+            ))}
+          </div>
+          {activeTab === "agents" && [
             { key: "all",       label: "All",       count: agents.length },
             { key: "running",   label: "Running",   count: running       },
             { key: "completed", label: "Completed", count: completed     },
@@ -204,6 +214,9 @@ function DashboardApp() {
       </div>
 
       <main className="flex-1 overflow-auto p-5">
+        {activeTab === "schedules" ? (
+          <SchedulePanel />
+        ) : (<>
         {error && (
           <div className="mb-4 px-4 py-3 rounded-lg bg-red-400/10 border border-red-400/20 text-red-400 text-sm flex items-center justify-between">
             <span>{error}</span>
@@ -269,6 +282,7 @@ function DashboardApp() {
             })}
           </div>
         )}
+        </>)}
       </main>
 
       <footer className="bg-zinc-900/80 border-t border-zinc-800 px-5 py-2 flex items-center justify-between shrink-0">

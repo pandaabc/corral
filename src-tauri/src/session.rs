@@ -66,8 +66,7 @@ pub struct SessionManager {
 }
 
 impl SessionManager {
-    pub fn new(conn: Connection) -> Self {
-        let db: Db = Arc::new(Mutex::new(conn));
+    pub fn new(db: Db) -> Self {
         let sessions: Sessions = Arc::new(Mutex::new(HashMap::new()));
 
         // Load persisted sessions into memory
@@ -456,6 +455,12 @@ fn store_and_emit(
         let _ = conn.execute(
             "UPDATE sessions SET last_event = ?1 WHERE id = ?2",
             params![text, session_id],
+        );
+        // Keep only the most recent 10,000 events per session
+        let _ = conn.execute(
+            "DELETE FROM events WHERE session_id=?1 AND id<=(\
+                SELECT id FROM events WHERE session_id=?1 ORDER BY id DESC LIMIT 1 OFFSET 10000)",
+            params![session_id],
         );
         id
     };
