@@ -3,6 +3,7 @@ mod protocol;
 mod session;
 
 use std::sync::Arc;
+use shlex;
 
 use session::{AgentEvent, AgentSession, SessionManager};
 use tauri::{AppHandle, Manager, State};
@@ -18,11 +19,17 @@ async fn list_agents(manager: State<'_, Arc<SessionManager>>) -> Result<Vec<Agen
 async fn start_agent(
     name: String,
     group: String,
-    command: String,
-    args: Vec<String>,
+    command_line: String,
     manager: State<'_, Arc<SessionManager>>,
     app_handle: AppHandle,
 ) -> Result<AgentSession, String> {
+    let parts = shlex::split(&command_line)
+        .ok_or_else(|| "invalid command line (unmatched quotes)".to_string())?;
+    if parts.is_empty() {
+        return Err("command must not be empty".into());
+    }
+    let command = parts[0].clone();
+    let args = parts[1..].to_vec();
     manager.start(name, group, command, args, app_handle)
 }
 

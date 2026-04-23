@@ -29,7 +29,7 @@ export function DetailPanel({ agent, elapsed, onClose, onStop, onDelete }: Detai
   useEffect(() => {
     const unlisten = listen<AgentEventPayload>("agent-event", ({ payload }) => {
       if (payload.kind === "line" && payload.sessionId === agent.id) {
-        setEvents((prev) => [...prev, payload.event]);
+        setEvents((prev) => [...prev.slice(-800), payload.event]);
         setTimeout(() => eventsEndRef.current?.scrollIntoView({ behavior: "smooth" }), 50);
       }
     });
@@ -39,6 +39,9 @@ export function DetailPanel({ agent, elapsed, onClose, onStop, onDelete }: Detai
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm" onClick={onClose}>
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Agent details: ${agent.name}`}
         className="bg-zinc-900 border border-zinc-700/50 rounded-2xl w-full max-w-2xl mx-4 shadow-2xl shadow-black/50 overflow-hidden flex flex-col max-h-[85vh]"
         onClick={(e: React.MouseEvent) => e.stopPropagation()}
       >

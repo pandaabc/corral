@@ -92,9 +92,9 @@ function DashboardApp() {
     } catch (err) { setError(String(err)); }
   }, []);
 
-  const handleNewJob = useCallback(async (name: string, group: string, command: string, args: string[]) => {
+  const handleNewJob = useCallback(async (name: string, group: string, commandLine: string) => {
     try {
-      const session = await invoke<Agent>("start_agent", { name, group, command, args });
+      const session = await invoke<Agent>("start_agent", { name, group, commandLine });
       setAgents((prev) => [...prev, session]);
     } catch (err) { setError(String(err)); }
   }, []);

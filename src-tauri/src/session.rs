@@ -196,24 +196,23 @@ impl SessionManager {
         }
 
         let now = Utc::now().to_rfc3339();
-        {
-            let mut map = self.sessions.lock().map_err(|e| e.to_string())?;
-            if let Some(s) = map.get_mut(id) {
-                if s.status == "running" {
-                    s.status = "stopped".into();
-                    s.ended_at = Some(now.clone());
-                    s.last_event = Some("Stopped by user".into());
-                }
-            }
-        }
-        {
+        // DB is the source of truth: update first, only mirror to memory if it succeeded.
+        let rows = {
             let conn = self.db.lock().map_err(|e| e.to_string())?;
             conn.execute(
                 "UPDATE sessions SET status='stopped', ended_at=?1, last_event='Stopped by user' \
                  WHERE id=?2 AND status='running'",
                 params![now, id],
             )
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())?
+        };
+        if rows > 0 {
+            let mut map = self.sessions.lock().map_err(|e| e.to_string())?;
+            if let Some(s) = map.get_mut(id) {
+                s.status = "stopped".into();
+                s.ended_at = Some(now);
+                s.last_event = Some("Stopped by user".into());
+            }
         }
         Ok(())
     }
@@ -398,8 +397,10 @@ async fn run_process(
         }
         _ = kill_rx => {
             child.kill().await.ok();
-            stdout_task.abort();
-            stderr_task.abort();
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_millis(200),
+                tokio::join!(stdout_task, stderr_task),
+            ).await;
             // stop() already updated status; just clean up senders map
             stop_senders.lock().unwrap().remove(&id);
         }
@@ -495,12 +496,27 @@ fn finalize_session(
     app_handle: &AppHandle,
 ) {
     let now = Utc::now().to_rfc3339();
+
+    stop_senders.lock().unwrap().remove(id);
+
+    // DB is the source of truth: only transition if DB still says "running".
+    let rows = {
+        let conn = db.lock().unwrap();
+        conn.execute(
+            "UPDATE sessions SET status=?1, ended_at=?2, exit_code=?3, last_event=COALESCE(?4, last_event) \
+             WHERE id=?5 AND status='running'",
+            params![status, now, exit_code, &last_event, id],
+        )
+        .unwrap_or(0)
+    };
+
+    if rows == 0 {
+        return;
+    }
+
     let updated_session = {
         let mut map = sessions.lock().unwrap();
         if let Some(s) = map.get_mut(id) {
-            if s.status == "stopped" {
-                return;
-            }
             s.status = status.to_string();
             s.ended_at = Some(now.clone());
             s.exit_code = exit_code;
@@ -510,17 +526,6 @@ fn finalize_session(
         }
         map.get(id).cloned()
     };
-
-    stop_senders.lock().unwrap().remove(id);
-
-    {
-        let conn = db.lock().unwrap();
-        let _ = conn.execute(
-            "UPDATE sessions SET status=?1, ended_at=?2, exit_code=?3, last_event=COALESCE(?4, last_event) \
-             WHERE id=?5",
-            params![status, now, exit_code, last_event, id],
-        );
-    }
 
     if let Some(session) = updated_session {
         let _ = app_handle.emit(

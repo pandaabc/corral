@@ -46,22 +46,26 @@ export const AgentCard = memo(function AgentCard({ agent, elapsed, onClick, onSt
 
         <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
           {agent.status === "running" && (
-            <span
+            <button
+              type="button"
               onClick={(e) => { e.stopPropagation(); onStop(agent.id); }}
-              className="p-1 rounded hover:bg-zinc-700 text-zinc-400 hover:text-red-400 transition-colors cursor-pointer"
+              className="p-1 rounded hover:bg-zinc-700 text-zinc-400 hover:text-red-400 transition-colors"
               title="Stop"
+              aria-label="Stop agent"
             >
               <svg className="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1" /></svg>
-            </span>
+            </button>
           )}
           {agent.status !== "running" && (
-            <span
+            <button
+              type="button"
               onClick={(e) => { e.stopPropagation(); onDelete(agent.id); }}
-              className="p-1 rounded hover:bg-zinc-700 text-zinc-400 hover:text-red-400 transition-colors cursor-pointer"
+              className="p-1 rounded hover:bg-zinc-700 text-zinc-400 hover:text-red-400 transition-colors"
               title="Delete"
+              aria-label="Delete agent"
             >
               <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><polyline points="3 6 5 6 21 6" /><path d="M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6" /><path d="M10 11v6M14 11v6" /></svg>
-            </span>
+            </button>
           )}
           <span className="p-1 rounded hover:bg-zinc-700 text-zinc-400 hover:text-indigo-400 transition-colors" title="Open">
             <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6M15 3h6v6M10 14L21 3" /></svg>

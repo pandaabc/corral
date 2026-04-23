@@ -2,7 +2,7 @@ import { useState } from "react";
 
 interface NewJobModalProps {
   onClose: () => void;
-  onSubmit: (name: string, group: string, command: string, args: string[]) => Promise<void>;
+  onSubmit: (name: string, group: string, commandLine: string) => Promise<void>;
 }
 
 export function NewJobModal({ onClose, onSubmit }: NewJobModalProps) {
@@ -16,8 +16,8 @@ export function NewJobModal({ onClose, onSubmit }: NewJobModalProps) {
     e.preventDefault();
     if (!command.trim()) return;
     setSubmitting(true);
-    const args = argsRaw.trim() ? argsRaw.trim().split(/\s+/) : [];
-    await onSubmit(name || command, group, command.trim(), args);
+    const commandLine = argsRaw.trim() ? `${command.trim()} ${argsRaw.trim()}` : command.trim();
+    await onSubmit(name || command, group, commandLine);
     setSubmitting(false);
     onClose();
   };
